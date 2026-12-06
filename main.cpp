@@ -190,8 +190,9 @@ int main(int argc, char** argv) {
             demo(threads);
             return 0;
         }
+        if (mode == "--check") return run_tests();
         if (argc != 1) {
-            std::cerr << "Использование: mergesort_openmp [--demo]\n";
+            std::cerr << "Использование: mergesort_openmp [--demo | --check]\n";
             return 1;
         }
 
