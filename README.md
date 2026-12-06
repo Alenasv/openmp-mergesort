@@ -108,8 +108,8 @@ CTest запускает проверку корректности и демон
 Чтобы перестроить графики из сохранённых CSV:
 
 ```powershell
-python -m pip install -r requirements.txt
-python plot_results.py
+python -m pip install -r scripts/requirements.txt
+python scripts/plot_results.py
 ```
 
 ## Ограничения масштабируемости

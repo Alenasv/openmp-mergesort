@@ -7,7 +7,12 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
 endif()
 find_package(OpenMP REQUIRED COMPONENTS CXX)
 
-add_executable(mergesort_openmp main.cpp mergesort.cpp tests.cpp)
+add_executable(mergesort_openmp
+    src/main.cpp
+    src/mergesort.cpp
+    tests/tests.cpp
+)
+target_include_directories(mergesort_openmp PRIVATE src)
 set_target_properties(mergesort_openmp PROPERTIES CXX_EXTENSIONS OFF)
 target_compile_features(mergesort_openmp PRIVATE cxx_std_17)
 target_link_libraries(mergesort_openmp PRIVATE OpenMP::OpenMP_CXX)
