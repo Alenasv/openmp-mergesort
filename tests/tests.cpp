@@ -1,4 +1,5 @@
 #include "mergesort.hpp"
+#include "pmerge.hpp"
 
 #include <omp.h>
 #include <algorithm>
@@ -7,6 +8,59 @@
 #include <random>
 #include <stdexcept>
 #include <string>
+
+namespace {
+void check_pmerge(const std::vector<std::vector<int>>& inputs, int available) {
+    int merge_checks = 0;
+    int sort_checks = 0;
+    for (const auto& input : inputs) {
+        const auto size = static_cast<int>(input.size());
+        std::vector<int> buffer(size);
+        std::vector<int> expected(size);
+        for (int middle : {0, std::min(1, size), size / 2, std::max(0, size - 1), size}) {
+            auto halves = input;
+            const auto split = halves.begin() + middle;
+            std::sort(halves.begin(), split);
+            std::sort(split, halves.end());
+            std::merge(halves.begin(), split, split, halves.end(), expected.begin());
+            for (int threads : {1, 2, 4, 8}) {
+                if (threads > available) continue;
+                for (int cutoff : {1, 16, 256, 4096}) {
+                    if (run_pmerge(halves, buffer, middle, threads, cutoff) != threads
+                        || buffer != expected) {
+                        throw std::runtime_error("P-MERGE: n=" + std::to_string(size)
+                            + ", граница=" + std::to_string(middle)
+                            + ", потоки=" + std::to_string(threads)
+                            + ", порог=" + std::to_string(cutoff));
+                    }
+                    ++merge_checks;
+                }
+            }
+        }
+
+        expected = input;
+        std::sort(expected.begin(), expected.end());
+        for (int threads : {1, 2, 4, 8}) {
+            if (threads > available) continue;
+            for (int sort_cutoff : {2, 16, 4096}) {
+                for (int merge_cutoff : {1, 16, 256, 4096}) {
+                    auto data = input;
+                    if (run_pmerge_sort(data, buffer, threads, sort_cutoff, merge_cutoff)
+                        != threads || data != expected) {
+                        throw std::runtime_error("P-MERGE-SORT: n=" + std::to_string(size)
+                            + ", потоки=" + std::to_string(threads)
+                            + ", sort_cutoff=" + std::to_string(sort_cutoff)
+                            + ", merge_cutoff=" + std::to_string(merge_cutoff));
+                    }
+                    ++sort_checks;
+                }
+            }
+        }
+    }
+    std::cout << "Проверок P-MERGE: " << merge_checks
+              << ", P-MERGE-SORT: " << sort_checks << '\n';
+}
+}
 
 int run_tests() {
     const int minimum = std::numeric_limits<int>::min();
@@ -50,5 +104,15 @@ int run_tests() {
         }
     }
     std::cout << "Наборов: " << inputs.size() << ", проверок со std::sort: " << passed << '\n';
+    std::vector<int> reverse(8193);
+    for (std::size_t i = 0; i < reverse.size(); ++i) reverse[i] = -static_cast<int>(i);
+    inputs.push_back(reverse);
+    inputs.emplace_back(4097, maximum);
+    for (int size : {15, 4098}) {
+        std::vector<int> input(size);
+        for (auto& element : input) element = value(generator);
+        inputs.push_back(input);
+    }
+    check_pmerge(inputs, std::min(omp_get_num_procs(), omp_get_thread_limit()));
     return 0;
 }

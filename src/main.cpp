@@ -1,4 +1,5 @@
 #include "mergesort.hpp"
+#include "pmerge.hpp"
 
 #include <omp.h>
 #include <algorithm>
@@ -21,6 +22,7 @@ constexpr int repeats = 15;
 constexpr int seed = 42;
 constexpr int reference_size = 1000000;
 constexpr int reference_cutoff = 4096;
+constexpr int comparison_merge_cutoff = 16384;
 
 struct Input {
     std::vector<int> original, expected, data, buffer;
@@ -38,6 +40,7 @@ struct Configuration {
     std::size_t input_index;
     int threads = 0;
     int cutoff = 0;
+    int merge_cutoff = 0;
     int actual_threads = 0;
     std::array<double, repeats> samples{};
     std::array<int, repeats> positions{};
@@ -65,8 +68,11 @@ double measure(Input& input, Configuration& config) {
     const auto start = Clock::now();
     if (config.threads == 0) {
         sequential(input.data.data(), input.buffer.data(), 0, size);
-    } else {
+    } else if (config.merge_cutoff == 0) {
         actual = run_parallel(input.data, input.buffer, config.threads, config.cutoff);
+    } else {
+        actual = run_pmerge_sort(input.data, input.buffer, config.threads,
+                                 config.cutoff, config.merge_cutoff);
     }
     const std::chrono::duration<double> elapsed = Clock::now() - start;
     if (input.data != input.expected) {
@@ -83,13 +89,16 @@ double measure(Input& input, Configuration& config) {
 }
 
 void write_results(const std::filesystem::path& path, const std::vector<Input>& inputs,
-                   const std::vector<Configuration>& configs, const std::string& policy) {
+                   const std::vector<Configuration>& configs, const std::string& policy,
+                   bool merge_series) {
     std::ofstream csv;
     csv.exceptions(std::ios::failbit | std::ios::badbit);
     csv.open(path);
     csv << std::setprecision(std::numeric_limits<double>::max_digits10)
-        << "implementation,size,requested_threads,actual_threads,cutoff,median_seconds,"
-           "q1_seconds,q3_seconds,iqr_seconds,speedup,efficiency,tasks,wait_policy";
+        << "implementation,size,requested_threads,actual_threads,"
+        << (merge_series ? "sort_cutoff,merge_cutoff," : "cutoff,")
+        << "median_seconds,q1_seconds,q3_seconds,iqr_seconds,speedup,efficiency,"
+        << (merge_series ? "sort_tasks," : "tasks,") << "wait_policy";
     for (int i = 1; i <= repeats; ++i) csv << ",run" << i << "_seconds";
     for (int i = 1; i <= repeats; ++i) csv << ",run" << i << "_position";
     csv << '\n';
@@ -103,9 +112,15 @@ void write_results(const std::filesystem::path& path, const std::vector<Input>& 
         const auto size = static_cast<int>(inputs[config.input_index].original.size());
         const bool parallel = config.threads != 0;
         const double speedup = baselines[config.input_index] / stats.median;
-        csv << (parallel ? "parallel" : "sequential") << ',' << size << ','
+        const char* implementation = !parallel ? "sequential"
+                                    : config.merge_cutoff > 0 ? "pmerge_sort" : "parallel";
+        csv << implementation << ',' << size << ','
             << (parallel ? config.threads : 1) << ',' << config.actual_threads << ',';
         if (parallel) csv << config.cutoff;
+        if (merge_series) {
+            csv << ',';
+            if (config.merge_cutoff > 0) csv << config.merge_cutoff;
+        }
         csv << ',' << stats.median << ',' << stats.q1 << ',' << stats.q3 << ','
             << stats.q3 - stats.q1 << ',' << speedup << ','
             << speedup / config.actual_threads << ','
@@ -118,7 +133,8 @@ void write_results(const std::filesystem::path& path, const std::vector<Input>& 
 }
 
 void run_experiment(const char* filename, std::vector<Input>& inputs,
-                    std::vector<Configuration>& configs, const std::string& policy) {
+                    std::vector<Configuration>& configs, const std::string& policy,
+                    bool merge_series = false) {
     std::vector<std::size_t> order(configs.size());
     std::iota(order.begin(), order.end(), 0);
     std::mt19937 generator(seed);
@@ -133,7 +149,8 @@ void run_experiment(const char* filename, std::vector<Input>& inputs,
             }
         }
     }
-    write_results(std::filesystem::path("results") / filename, inputs, configs, policy);
+    write_results(std::filesystem::path("results") / filename, inputs, configs,
+                  policy, merge_series);
     std::cout << "Сохранено: " << filename << std::endl;
 }
 
@@ -156,27 +173,40 @@ void describe_clock() {
               << Nanoseconds(shortest).count() << " нс\n";
 }
 
-void experiments(int available, int reference_threads, const std::string& policy) {
-    {
-        std::vector<Input> inputs;
-        std::vector<Configuration> configs;
-        for (int size : {100000, reference_size, 4000000}) {
-            const auto index = inputs.size();
-            inputs.emplace_back(size);
-            configs.push_back({index});
-            for (int threads : {1, 2, 4, 8}) {
-                if (threads <= available) configs.push_back({index, threads, reference_cutoff});
+void scaling_experiment(int available, const std::string& policy, bool compare) {
+    std::vector<Input> inputs;
+    std::vector<Configuration> configs;
+    for (int size : {100000, reference_size, 4000000}) {
+        const auto index = inputs.size();
+        inputs.emplace_back(size);
+        configs.push_back({index});
+        for (int threads : {1, 2, 4, 8}) {
+            if (threads > available) continue;
+            configs.push_back({index, threads, reference_cutoff});
+            if (compare) {
+                configs.push_back({index, threads, reference_cutoff, comparison_merge_cutoff});
             }
         }
-        run_experiment("scaling.csv", inputs, configs, policy);
     }
+    run_experiment(compare ? "merge_comparison.csv" : "scaling.csv",
+                   inputs, configs, policy, compare);
+}
+
+void granularity_experiment(int reference_threads, const std::string& policy, bool merge) {
     std::vector<Input> inputs;
     inputs.emplace_back(reference_size);
     std::vector<Configuration> configs{{0}};
-    for (int cutoff : {16, 256, 1024, 4096, 16384, 65536, 262144, 1000000}) {
-        configs.push_back({0, reference_threads, cutoff});
+    if (merge) {
+        for (int cutoff : {256, 1024, 4096, 16384, 65536, 262144}) {
+            configs.push_back({0, reference_threads, reference_cutoff, cutoff});
+        }
+    } else {
+        for (int cutoff : {16, 256, 1024, 4096, 16384, 65536, 262144, 1000000}) {
+            configs.push_back({0, reference_threads, cutoff});
+        }
     }
-    run_experiment("granularity.csv", inputs, configs, policy);
+    run_experiment(merge ? "merge_granularity.csv" : "granularity.csv",
+                   inputs, configs, policy, merge);
 }
 }
 
@@ -190,9 +220,14 @@ int main(int argc, char** argv) {
             demo(threads);
             return 0;
         }
+        if (mode == "--demo-pmerge") {
+            demo_pmerge(threads);
+            return 0;
+        }
         if (mode == "--check") return run_tests();
-        if (argc != 1) {
-            std::cerr << "Использование: mergesort_openmp [--demo | --check]\n";
+        if (argc != 1 && mode != "--compare" && mode != "--merge-granularity") {
+            std::cerr << "Использование: mergesort_openmp "
+                         "[--demo | --demo-pmerge | --check | --compare | --merge-granularity]\n";
             return 1;
         }
 
@@ -207,7 +242,14 @@ int main(int argc, char** argv) {
                   << ", GOMP_SPINCOUNT: " << (spin ? spin : "default") << '\n';
         describe_clock();
         std::filesystem::create_directories("results");
-        experiments(available, threads, policy);
+        if (mode == "--compare") {
+            scaling_experiment(available, policy, true);
+        } else if (mode == "--merge-granularity") {
+            granularity_experiment(threads, policy, true);
+        } else {
+            scaling_experiment(available, policy, false);
+            granularity_experiment(threads, policy, false);
+        }
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

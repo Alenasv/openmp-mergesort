@@ -10,6 +10,7 @@ find_package(OpenMP REQUIRED COMPONENTS CXX)
 add_executable(mergesort_openmp
     src/main.cpp
     src/mergesort.cpp
+    src/pmerge.cpp
     tests/tests.cpp
 )
 target_include_directories(mergesort_openmp PRIVATE src)
