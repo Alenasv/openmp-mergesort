@@ -1,5 +1,7 @@
 # Задачный параллелизм в OpenMP
 
+[![CI](https://github.com/Alenasv/openmp-mergesort/actions/workflows/ci.yml/badge.svg)](https://github.com/Alenasv/openmp-mergesort/actions/workflows/ci.yml)
+
 Учебный проект на C++17 сравнивает последовательную сортировку слиянием и версию с задачами OpenMP. Эксперименты показывают, как на время сортировки влияют число потоков и порог создания задач.
 
 ## Алгоритм
